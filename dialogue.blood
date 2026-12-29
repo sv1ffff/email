@@ -1,0 +1,71 @@
+namespace email
+
+/// One thing to send, and the replies that mean the server accepted it.
+///
+/// An empty `line` means there is nothing to send: read the reply and check it.
+pub struct Command {
+    pub line: str,
+    pub expect: Vec<u16>,
+    pub label: str,
+}
+
+pub fn Command.of(line: str, move expect: Vec<u16>, label: str) -> Command {
+    Command { line: line.clone(), expect, label: label.clone() }
+}
+
+/// Everything the conversation needs.
+pub struct Settings {
+    pub host: str,
+    pub user: str,
+    pub password: str,
+    pub from: str,
+    pub to: Vec<str>,
+    pub message: str,
+}
+
+pub fn Settings.new(host: str, from: str, to: str, message: str) -> Settings {
+    let recipients = Vec.new<str>()
+    recipients.push(to.clone())
+    Settings { host: host.clone(), user: "", password: "", from: from.clone(), to: recipients, message: message.clone() }
+}
+
+/// The conversation with a mail server, in order.
+///
+/// You send the line, read one reply, and check its code against `expect`.
+/// Nothing here owns a socket, so the whole exchange can be tested offline.
+pub struct Dialogue {
+    priv steps: Vec<Command>,
+    priv at: u64,
+}
+
+pub fn Dialogue.for_message(s: Settings) -> Dialogue {
+    let steps = Vec.new<Command>()
+    steps.push(Command.of("", [220], "greeting"))
+    steps.push(Command.of("EHLO ${s.host}", [250], "hello"))
+    steps.push(Command.of("STARTTLS", [220], "starttls"))
+    steps.push(Command.of("EHLO ${s.host}", [250], "hello again"))
+    let auth = std.enc.base64_str(bytes_of("\u{0}${s.user}\u{0}${s.password}"), .Standard)
+    steps.push(Command.of("AUTH PLAIN ${auth}", [235], "login"))
+    steps.push(Command.of("MAIL FROM:<${s.from}>", [250], "sender"))
+    for i in 0..s.to.len() {
+        steps.push(Command.of("RCPT TO:<${s.to[i]}>", [250, 251], "recipient"))
+    }
+    steps.push(Command.of("DATA", [354], "body"))
+    steps.push(Command.of("${dot_stuff(s.message)}\r\n.", [250], "sent"))
+    steps.push(Command.of("QUIT", [221], "bye"))
+    Dialogue { steps, at: 0 }
+}
+
+/// The next thing to do, or none when the conversation is over.
+pub fn Dialogue.next(mut d: Dialogue) -> Option<Command> {
+    if d.at >= d.steps.len() {
+        return .None
+    }
+    let step = d.steps[d.at].clone()
+    d.at += 1
+    .Some(step)
+}
+
+pub fn Dialogue.len(d: Dialogue) -> u64 { d.steps.len() }
+
+pub fn Dialogue.is_done(d: Dialogue) -> bool { d.at >= d.steps.len() }

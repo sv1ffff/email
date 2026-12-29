@@ -1,0 +1,189 @@
+namespace email
+
+fn decode64(text: str) -> str {
+    let raw = std.enc.base64_decode_vec(bytes_of(text), .Standard) ?? Vec.new<u8>()
+    std.text.from_utf8(raw) ?? ""
+}
+
+fn body_of(rendered: str) -> str {
+    let at = rendered.find("\r\n\r\n") ?? 0
+    let rest = slice_from(rendered, at + 4)
+    rest.replace("\r\n", "")
+}
+
+fn slice_from(s: str, from: u64) -> str {
+    let b = std.text.Builder.new()
+    if from < s.len() {
+        b.push_str_range(s, from, s.len() - from)
+    }
+    b.finish()
+}
+
+fn lines_of(s: str) -> Vec<str> {
+    s.split("\r\n")
+}
+
+fn longest_line(s: str) -> u64 {
+    let most: u64 = 0
+    for line in s.split("\r\n") {
+        if line.len() > most {
+            most = line.len()
+        }
+    }
+    most
+}
+
+test "a plain message has the headers a reader needs" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hello", "One line.\r\n")
+    let text = Message.render(m)
+    assert text.starts_with("Date: \r\n")
+    assert text.contains("From: sara@example.com\r\n")
+    assert text.contains("To: ali@example.com\r\n")
+    assert text.contains("Subject: Hello\r\n")
+    assert text.contains("Message-ID: <message@blood>\r\n")
+    assert text.contains("MIME-Version: 1.0\r\n")
+    assert text.contains("Content-Type: text/plain; charset=utf-8\r\n")
+    assert text.contains("Content-Transfer-Encoding: base64\r\n")
+}
+
+test "the body decodes back to what was written" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hello", "One line.\r\nTwo.\r\n")
+    let text = Message.render(m)
+    assert decode64(body_of(text)) == "One line.\r\nTwo.\r\n"
+}
+
+test "an arabic subject is encoded the way rfc 2047 says" {
+    let m = Message.new("sara@example.com", "ali@example.com", "مرحبا", "hi")
+    m.date = "Tue, 29 Dec 2026 19:00:00 +0200"
+    m.id = "abc"
+    let text = Message.render(m)
+    let encoded = encode_header("مرحبا")
+    assert text.contains("Subject: ${encoded}\r\n")
+    assert encoded.starts_with("=?UTF-8?B?")
+    let inner = slice_from(encoded, 10).split("?=")[0].clone()
+    assert decode64(inner) == "مرحبا"
+}
+
+test "an arabic body survives the trip" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Greeting", "مرحبا يا علي، كيف حالك؟")
+    let text = Message.render(m)
+    assert decode64(body_of(text)) == "مرحبا يا علي، كيف حالك؟"
+}
+
+test "a sender name goes with the address" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hi", "x")
+    m.from_name = "Sara Ali"
+    let text = Message.render(m)
+    assert text.contains("From: Sara Ali <sara@example.com>\r\n")
+}
+
+test "html makes it a two part message" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hi", "plain")
+    m.html = "<b>bold</b>"
+    let text = Message.render(m)
+    assert text.contains("Content-Type: multipart/alternative; boundary=\"=_message_0\"")
+    assert text.contains("Content-Type: text/html; charset=utf-8")
+    assert text.contains("--=_message_0--\r\n")
+    assert text.contains("plain")
+}
+
+test "an attachment makes it a mixed message" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hi", "see attached")
+    let file = Attachment.of("notes.txt", "text/plain", bytes_of("hello"))
+    file.filename = "notes.txt"
+    m.attachments.push(file)
+    m.id = "abc"
+    let text = Message.render(m)
+    assert text.contains("Content-Type: multipart/mixed; boundary=\"=_abc_0\"")
+    assert text.contains("Content-Disposition: attachment; filename=\"notes.txt\"")
+    assert text.contains("Content-Type: text/plain; name=\"notes.txt\"")
+    assert text.contains("--=_abc_0--\r\n")
+    let at = (text.find("filename=\"notes.txt\"") ?? 0) + 20
+    let rest = slice_from(text, at)
+    let payload = rest.split("\r\n\r\n")[1].clone().replace("\r\n", "")
+    assert decode64(payload) == "hello"
+}
+
+test "a long recipient list folds and stays short" {
+    let m = Message.new("sara@example.com", "first.recipient@example.com", "Hi", "x")
+    let i: u64 = 0
+    while i < 8 {
+        m.to.push("another.recipient${std.text.show(i)}@example.com")
+        i += 1
+    }
+    let text = Message.render(m)
+    assert longest_line(text) <= 78
+    assert text.contains("\r\n ")
+}
+
+test "a line starting with a dot is doubled" {
+    assert dot_stuff(".hidden\r\nplain\r\n..two") == "..hidden\r\nplain\r\n...two"
+    assert dot_stuff("no dots here") == "no dots here"
+}
+
+test "the conversation runs in the order a server expects" {
+    let s = Settings.new("smtp.example.com", "sara@example.com", "ali@example.com", "body\r\n")
+    s.user = "sara"
+    s.password = "secret"
+    let d = Dialogue.for_message(s)
+    assert Dialogue.len(d) == 10
+    let labels = Vec.new<str>()
+    let walk = d
+    while Dialogue.next(mut walk) is .Some(step) {
+        labels.push(step.label.clone())
+    }
+    assert labels.len() == 10
+    assert labels[0] == "greeting"
+    assert labels[1] == "hello"
+    assert labels[2] == "starttls"
+    assert labels[3] == "hello again"
+    assert labels[4] == "login"
+    assert labels[5] == "sender"
+    assert labels[6] == "recipient"
+    assert labels[7] == "body"
+    assert labels[8] == "sent"
+    assert labels[9] == "bye"
+    assert Dialogue.is_done(walk)
+}
+
+test "the login line carries the user and the password" {
+    let s = Settings.new("smtp.example.com", "sara@example.com", "ali@example.com", "body")
+    s.user = "sara"
+    s.password = "secret"
+    let walk = Dialogue.for_message(s)
+    let first = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    let second = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    let third = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    let fourth = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    let login = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    assert first.line == ""
+    assert second.line == "EHLO smtp.example.com"
+    assert third.line == "STARTTLS"
+    assert fourth.line == "EHLO smtp.example.com"
+    assert login.line.starts_with("AUTH PLAIN ")
+    assert decode64(slice_from(login.line, 11)) == "\u{0}sara\u{0}secret"
+}
+
+test "the body step ends with the dot line" {
+    let m = Message.new("sara@example.com", "ali@example.com", "Hi", ".dot\r\n")
+    m.id = "abc"
+    let s = Settings.new("smtp.example.com", "sara@example.com", "ali@example.com", Message.render(m))
+    s.user = "sara"
+    s.password = "secret"
+    let walk = Dialogue.for_message(s)
+    let i: u64 = 0
+    while i < 8 {
+        let _ = Dialogue.next(mut walk)
+        i += 1
+    }
+    let sent = Dialogue.next(mut walk) ?? Command.of("", [], "")
+    assert sent.label == "sent"
+    assert sent.line.ends_with("\r\n.")
+}
+
+test "two recipients get two commands" {
+    let s = Settings.new("smtp.example.com", "sara@example.com", "ali@example.com", "body")
+    s.to.push("mona@example.com")
+    let d = Dialogue.for_message(s)
+    assert Dialogue.len(d) == 11
+}

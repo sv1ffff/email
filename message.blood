@@ -1,0 +1,251 @@
+namespace email
+
+/// One file to attach.
+pub struct Attachment {
+    pub filename: str,
+    pub mime: str,
+    pub data: Vec<u8>,
+}
+
+pub fn Attachment.of(filename: str, mime: str, move data: Vec<u8>) -> Attachment {
+    Attachment { filename: filename.clone(), mime: mime.clone(), data }
+}
+
+/// A message before it becomes text.
+///
+/// The date and the message id are yours to pass, so the same message always
+/// renders to the same bytes.
+pub struct Message {
+    pub from: str,
+    pub from_name: str,
+    pub to: Vec<str>,
+    pub cc: Vec<str>,
+    pub reply_to: str,
+    pub subject: str,
+    pub text: str,
+    pub html: str,
+    pub date: str,
+    pub id: str,
+    pub attachments: Vec<Attachment>,
+}
+
+pub fn Message.new(from: str, to: str, subject: str, text: str) -> Message {
+    let recipients = Vec.new<str>()
+    recipients.push(to.clone())
+    Message {
+        from: from.clone(),
+        from_name: "",
+        to: recipients,
+        cc: Vec.new<str>(),
+        reply_to: "",
+        subject: subject.clone(),
+        text: text.clone(),
+        html: "",
+        date: "",
+        id: "",
+        attachments: Vec.new<Attachment>(),
+    }
+}
+
+/// The whole message as text, CRLF line endings, ready for the wire.
+pub fn Message.render(m: Message) -> str {
+    let out = ""
+    let id = if m.id.is_empty() { "message" } else { m.id.clone() }
+    push_header(mut out, "Date", m.date)
+    push_header(mut out, "From", encode_address(m.from_name, m.from))
+    push_header(mut out, "To", join_addresses(m.to))
+    if !m.cc.is_empty() {
+        push_header(mut out, "Cc", join_addresses(m.cc))
+    }
+    if !m.reply_to.is_empty() {
+        push_header(mut out, "Reply-To", m.reply_to)
+    }
+    push_header(mut out, "Subject", encode_header(m.subject))
+    push_header(mut out, "Message-ID", "<${id}@blood>")
+    push_header(mut out, "MIME-Version", "1.0")
+
+    let has_html = !m.html.is_empty()
+    let has_files = !m.attachments.is_empty()
+    if !has_html && !has_files {
+        push_header(mut out, "Content-Type", "text/plain; charset=utf-8")
+        push_header(mut out, "Content-Transfer-Encoding", "base64")
+        out.push("\r\n")
+        out.push(base64_lines(m.text))
+        return out
+    }
+
+    let boundary = "=_${id}_0"
+    if has_files {
+        push_header(mut out, "Content-Type", "multipart/mixed; boundary=\"${boundary}\"")
+        out.push("\r\n")
+        out.push("--${boundary}\r\n")
+        push_body_part(mut out, m)
+        for i in 0..m.attachments.len() {
+            let file = m.attachments[i].clone()
+            out.push("--${boundary}\r\n")
+            push_header(mut out, "Content-Type", "${file.mime}; name=\"${file.filename}\"")
+            push_header(mut out, "Content-Transfer-Encoding", "base64")
+            push_header(mut out, "Content-Disposition", "attachment; filename=\"${file.filename}\"")
+            out.push("\r\n")
+            out.push(base64_bytes(file.data))
+            out.push("\r\n")
+        }
+        out.push("--${boundary}--\r\n")
+        return out
+    }
+
+    push_header(mut out, "Content-Type", "multipart/alternative; boundary=\"${boundary}\"")
+    out.push("\r\n")
+    out.push("--${boundary}\r\n")
+    push_header(mut out, "Content-Type", "text/plain; charset=utf-8")
+    push_header(mut out, "Content-Transfer-Encoding", "base64")
+    out.push("\r\n")
+    out.push(base64_lines(m.text))
+    out.push("--${boundary}\r\n")
+    push_header(mut out, "Content-Type", "text/html; charset=utf-8")
+    push_header(mut out, "Content-Transfer-Encoding", "base64")
+    out.push("\r\n")
+    out.push(base64_lines(m.html))
+    out.push("--${boundary}--\r\n")
+    out
+}
+
+fn push_body_part(mut out: str, m: Message) {
+    if m.html.is_empty() {
+        push_header(mut out, "Content-Type", "text/plain; charset=utf-8")
+        push_header(mut out, "Content-Transfer-Encoding", "base64")
+        out.push("\r\n")
+        out.push(base64_lines(m.text))
+        return
+    }
+    let boundary = "=_body"
+    push_header(mut out, "Content-Type", "multipart/alternative; boundary=\"${boundary}\"")
+    out.push("\r\n")
+    out.push("--${boundary}\r\n")
+    push_header(mut out, "Content-Type", "text/plain; charset=utf-8")
+    push_header(mut out, "Content-Transfer-Encoding", "base64")
+    out.push("\r\n")
+    out.push(base64_lines(m.text))
+    out.push("--${boundary}\r\n")
+    push_header(mut out, "Content-Type", "text/html; charset=utf-8")
+    push_header(mut out, "Content-Transfer-Encoding", "base64")
+    out.push("\r\n")
+    out.push(base64_lines(m.html))
+    out.push("--${boundary}--\r\n")
+}
+
+fn push_header(mut out: str, name: str, value: str) {
+    out.push(name)
+    out.push(": ")
+    out.push(fold(value))
+    out.push("\r\n")
+}
+
+/// Fold a long header value at a space, so no line goes past 78 characters.
+fn fold(value: str) -> str {
+    if value.len() <= 78 {
+        return value.clone()
+    }
+    let out = ""
+    let line = 0
+    for word in value.split(" ") {
+        let piece = if line == 0 { word.clone() } else { " ${word}" }
+        if line + piece.len() > 76 && line > 0 {
+            out.push("\r\n ")
+            out.push(word)
+            line = 1 + word.len()
+        } else {
+            out.push(piece)
+            line += piece.len()
+        }
+    }
+    out
+}
+
+fn join_addresses(list: Vec<str>) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(list[i].clone())
+    }
+    out
+}
+
+fn encode_address(name: str, address: str) -> str {
+    if name.is_empty() {
+        return address.clone()
+    }
+    "${encode_header(name)} <${address}>"
+}
+
+/// A header value that survives a non-ASCII subject: RFC 2047 base64.
+pub fn encode_header(value: str) -> str {
+    if is_ascii(value) {
+        return value.clone()
+    }
+    "=?UTF-8?B?${std.enc.base64_str(bytes_of(value), .Standard)}?="
+}
+
+pub fn is_ascii(s: str) -> bool {
+    let i: u64 = 0
+    let len = s.len()
+    while i < len {
+        if s.byte(i) >= 128 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// The bytes of a piece of text.
+pub fn bytes_of(text: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < text.len() {
+        out.push(text.byte(i))
+        i += 1
+    }
+    out
+}
+
+/// Base64 of the text, wrapped at 76 characters, CRLF between lines.
+pub fn base64_lines(text: str) -> str {
+    base64_bytes(bytes_of(text))
+}
+
+/// Base64 of the bytes, wrapped at 76 characters, CRLF between lines.
+pub fn base64_bytes(data: Vec<u8>) -> str {
+    let raw = std.enc.base64_str(data, .Standard)
+    let b = std.text.Builder.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        let end = if i + 76 < raw.len() { i + 76 } else { raw.len() }
+        b.push_str_range(raw, i, end - i)
+        b.push_str("\r\n")
+        i = end
+    }
+    b.finish()
+}
+
+/// A line that starts with a dot gets a second one, the way SMTP requires.
+pub fn dot_stuff(text: str) -> str {
+    let out = ""
+    let at_line_start = true
+    let i: u64 = 0
+    let len = text.len()
+    while i < len {
+        let b = text.byte(i)
+        if at_line_start && b == 46 {
+            out.push(".")
+        }
+        if b < 128 {
+            out.push_byte(b)
+        }
+        at_line_start = b == 10
+        i += 1
+    }
+    out
+}

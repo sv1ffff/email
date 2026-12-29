@@ -1,0 +1,44 @@
+namespace email
+
+/// The message the README builds, and the conversation that sends it.
+pub fn message_text() -> str {
+    let m = Message.new("sara@example.com", "ali@example.com", "تقرير الأسبوع", "السلام عليكم،\r\nالتقرير في المرفق.\r\n")
+    m.from_name = "Sara Ali"
+    m.date = "Tue, 29 Dec 2026 19:00:00 +0200"
+    m.id = "0f9c1a@example.com"
+    m.attachments.push(Attachment.of("report.txt", "text/plain", bytes_of("region, revenue\r\negypt, 1200\r\n")))
+    Message.render(m)
+}
+
+/// The same message, cut to the headers, so the README stays readable.
+pub fn headers_only() -> str {
+    let out = ""
+    for line in message_text().split("\r\n") {
+        if line.is_empty() {
+            return out
+        }
+        out.push(line.clone())
+        out.push("\r\n")
+    }
+    out
+}
+
+/// Every line the client sends, in order.
+pub fn script() -> str {
+    let s = Settings.new("smtp.example.com", "sara@example.com", "ali@example.com", "x")
+    s.user = "sara"
+    s.password = "secret"
+    let walk = Dialogue.for_message(s)
+    let out = ""
+    let i: u64 = 0
+    while i < 8 {
+        if Dialogue.next(mut walk) is .Some(step) {
+            if !step.line.is_empty() {
+                out.push(step.line.clone())
+                out.push("\r\n")
+            }
+        }
+        i += 1
+    }
+    out
+}
