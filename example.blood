@@ -17,7 +17,7 @@ pub fn headers_only() -> str {
         if line.is_empty() {
             return out
         }
-        out.push(line.clone())
+        out.push(line)
         out.push("\r\n")
     }
     out
@@ -34,7 +34,7 @@ pub fn script() -> str {
     while i < 8 {
         if Dialogue.next(mut walk) is .Some(step) {
             if !step.line.is_empty() {
-                out.push(step.line.clone())
+                out.push(step.line)
                 out.push("\r\n")
             }
         }
