@@ -1,5 +1,7 @@
 # email
 
+[![BloodPkg](https://bloodpkg.org/badge/sv1ffff/email.svg)](https://bloodpkg.org/pkg/sv1ffff/email/)
+
 Builds a correct mail message and drives the conversation that sends it.
 
 Two pieces that stay separate:
